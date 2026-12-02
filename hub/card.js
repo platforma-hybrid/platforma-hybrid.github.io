@@ -8,6 +8,7 @@ import { intellectOf, masteryNow, balanceOf, careNow } from "./skills.js";
 import { levelNeed, fractionalLevel, totalPoints, addPoints } from "./levels.js";
 import { gradeDay, koloDate } from "./kolo.js";
 import { resetAllProgress } from "./admin.js";
+import { withDailiesLock } from "./diary.js";
 
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -39,10 +40,10 @@ function confirmReset(trigger, text) {
   cancel.type = confirm.type = "button";
 
   cancel.addEventListener("click", () => dialog.close());
-  confirm.addEventListener("click", () => {
+  confirm.addEventListener("click", async () => {
     confirm.disabled = true;
     try {
-      resetAllProgress();
+      await withDailiesLock(() => resetAllProgress());
     } catch {
       error.textContent = text.error;
       confirm.disabled = false;

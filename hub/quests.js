@@ -5,6 +5,7 @@
 
 import { koloDate, MONTH_DAYS, WEEK_DAYS } from "./kolo.js";
 import { needAnketa, openAnketa } from "./anketa.js";
+import { withDailiesLock } from "./diary.js";
 
 const KEY = "gibrid.quests.v1";
 const DAY_MS = 86_400_000;
@@ -252,11 +253,15 @@ export function initQuests(ctx, getDailies) {
         check.type = "checkbox";
         check.checked = done;
         check.disabled = dev;
+        const period = tab;
         check.addEventListener("change", () => {
-          const m = state[tab].manual;
-          state[tab].manual = check.checked ? [...m, task.id] : m.filter((id) => id !== task.id);
-          save(state);
-          refresh();
+          const checked = check.checked;
+          void withDailiesLock(() => {
+            const m = state[period].manual;
+            state[period].manual = checked ? [...new Set([...m, task.id])] : m.filter((id) => id !== task.id);
+            save(state);
+            refresh();
+          });
         });
         row.append(check);
       } else row.append(el("span", `qb-auto-ck${done ? " on" : ""}`, done ? "✓" : ""));

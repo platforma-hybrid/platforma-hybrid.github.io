@@ -5,8 +5,9 @@
 
 import { gradeDay } from "./kolo.js";
 import { addPoints, fractionalLevel, levelNeed } from "./levels.js";
+import { DAILIES_KEY, withDailiesLock } from "./diary.js";
 
-const KEYS = ["gibrid.dailies.v1", "gibrid.quests.v1", "gibrid.achievements.v1", "gibrid.skills.v1", "gibrid.stats.seen.v1"];
+const KEYS = [DAILIES_KEY, "gibrid.quests.v1", "gibrid.achievements.v1", "gibrid.skills.v1", "gibrid.stats.seen.v1"];
 const REAL = "gibrid.admin.real";
 const UNDO = "gibrid.admin.undo";
 const FOLD = "gibrid.admin.fold";
@@ -42,7 +43,11 @@ const ls = {
   set(key, value) {
     try {
       if (value === null || value === undefined) window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, value);
+      else if (key === DAILIES_KEY) {
+        const next = JSON.parse(value);
+        const diaryMemory = ls.json(DAILIES_KEY, null)?.diaryMemory;
+        window.localStorage.setItem(key, JSON.stringify({ ...next, diaryMemory }));
+      } else window.localStorage.setItem(key, value);
     } catch {
       // хранилище недоступно — режим чисел не работает
     }
@@ -56,7 +61,15 @@ const ls = {
   },
 };
 
-const snapshot = () => Object.fromEntries(KEYS.map((k) => [k, ls.get(k)]));
+const snapshot = () => Object.fromEntries(KEYS.map((key) => {
+  const raw = ls.get(key);
+  if (key !== DAILIES_KEY) return [key, raw];
+  const saved = ls.json(key, null);
+  if (!saved?.diaryMemory) return [key, raw];
+  // Снимки проверки не хранят копии личной истории, чтобы откат не возвращал удалённые записи.
+  delete saved.diaryMemory;
+  return [key, JSON.stringify(saved)];
+}));
 const restore = (snap) => KEYS.forEach((k) => ls.set(k, snap[k] ?? null));
 export const sandboxOn = () => ls.get(REAL) !== null;
 
@@ -178,31 +191,37 @@ function presets(ctx) {
 // ---------- применение ----------
 
 function apply(change) {
-  // первый шаг проверки: настоящий прогресс — в сторону
-  if (!sandboxOn()) ls.set(REAL, JSON.stringify(snapshot()));
-  const undo = ls.json(UNDO, []);
-  undo.push(snapshot());
-  ls.set(UNDO, JSON.stringify(undo.slice(-UNDO_MAX)));
-  change();
-  ls.set("gibrid.stats.seen.v1", null); // без вспышек «новый уровень» на каждое изменение
-  window.location.reload();
+  return withDailiesLock(() => {
+    // первый шаг проверки: настоящий прогресс — в сторону
+    if (!sandboxOn()) ls.set(REAL, JSON.stringify(snapshot()));
+    const undo = ls.json(UNDO, []);
+    undo.push(snapshot());
+    ls.set(UNDO, JSON.stringify(undo.slice(-UNDO_MAX)));
+    change();
+    ls.set("gibrid.stats.seen.v1", null); // без вспышек «новый уровень» на каждое изменение
+    window.location.reload();
+  });
 }
 function undoLast() {
-  const undo = ls.json(UNDO, []);
-  const last = undo.pop();
-  if (!last) return;
-  ls.set(UNDO, JSON.stringify(undo));
-  restore(last);
-  window.location.reload();
+  return withDailiesLock(() => {
+    const undo = ls.json(UNDO, []);
+    const last = undo.pop();
+    if (!last) return;
+    ls.set(UNDO, JSON.stringify(undo));
+    restore(last);
+    window.location.reload();
+  });
 }
 function giveBack() {
-  const real = ls.json(REAL, null);
-  if (real) restore(real);
-  ls.set(REAL, null);
-  ls.set(UNDO, null);
-  const url = new URL(window.location.href);
-  url.searchParams.delete("admin");
-  window.location.href = url.toString();
+  return withDailiesLock(() => {
+    const real = ls.json(REAL, null);
+    if (real) restore(real);
+    ls.set(REAL, null);
+    ls.set(UNDO, null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("admin");
+    window.location.href = url.toString();
+  });
 }
 
 // ---------- полоса «ПРОВЕРКА» ----------
@@ -307,7 +326,7 @@ export function startAdmin(ctx, { endSession } = {}) {
   // Двойное нажатие: первое — «Точно? Нажми ещё раз», через 4 секунды кнопка остывает.
   const fresh = section(t.resetTitle ?? "Начать заново");
   const armedBtn = (text, onDo) => {
-    const b = btn(text, () => {
+    const b = btn(text, async () => {
       if (b.dataset.armed !== "1") {
         b.dataset.armed = "1";
         b.textContent = t.resetSure ?? "Точно? Нажми ещё раз";
@@ -320,7 +339,7 @@ export function startAdmin(ctx, { endSession } = {}) {
         return;
       }
       try {
-        onDo();
+        await withDailiesLock(() => onDo());
       } catch {
         b.textContent = t.resetFailed;
         return;

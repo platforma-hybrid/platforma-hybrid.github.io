@@ -1,6 +1,9 @@
 {
   "note": "Ежедневные задания v0.3 (27.10.2026) — библиотека 26 заданий по силам (claude/SPEC_TASKS.md); человек выбирает «мои задания дня» (pick: от min до max). Прогресс — в браузере (localStorage). attr: strength | endurance | agility | order | morality | calm. kind: rep — подходы, time — блоки времени, once — разовое (подходы «+N» — следующий шаг). check — чем проверить.",
   "reward": 5,
+  "diary": {
+    "levelTwoCostXp": 100
+  },
   "flaskMax": 100,
   "flasks": [
     "will",

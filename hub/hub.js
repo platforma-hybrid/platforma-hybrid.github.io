@@ -15,7 +15,9 @@ import { initCard } from "./card.js";
 import { needAnketa, openHealth, startSteps } from "./anketa.js";
 import { fill as fillMail, initMail, periodSummaries, postMail } from "./mail.js";
 import { createDailyCards } from "./daily-cards.js";
-import { PROGRESS_RESET_KEY } from "./admin.js";
+import { createDiary, DAILIES_KEY, prepareDiaryTransfer, withDailiesLock } from "./diary.js";
+import { DIARY_MEMORY_CLEARED, diaryMemoryGeneration, forgetPendingDiaryFacts, rememberDiaryFact, saveDailiesWithMemory } from "./diary-memory.js";
+import { PROGRESS_RESET_KEY, sandboxOn } from "./admin.js";
 import { ADMIN_LOGIN_PARAM, openAdminLogin, readAdminAccess, watchAdminSession } from "./admin-login.js";
 
 const params = new URLSearchParams(window.location.search);
@@ -447,12 +449,15 @@ const components = {
 
 // ---------- ежедневные задания (v0.1, прогресс — в браузере) ----------
 
-const DAILIES_KEY = "gibrid.dailies.v1";
 const progressResetAtStart = (() => {
   try { return window.localStorage.getItem(PROGRESS_RESET_KEY); } catch { return null; }
 })();
 window.addEventListener("storage", (event) => {
   if (event.key === PROGRESS_RESET_KEY && event.newValue !== progressResetAtStart) window.location.reload();
+  if (event.key === DAILIES_KEY && (
+    diaryRecord(event.oldValue) !== diaryRecord(event.newValue) ||
+    diaryMemoryGeneration(event.oldValue) !== diaryMemoryGeneration(event.newValue)
+  )) window.location.reload();
 });
 // последнее состояние дейликов — для меню (кольцо Воли, счётчик «Задания»)
 let lastDailies = null;
@@ -532,6 +537,22 @@ function dayRecord(src, data, closedBy) {
   return { day: src.day, done: src.done.length, ids: [...src.done], attrs, spent: (src.bought ?? []).reduce((sum, b) => sum + b.price, 0), closedBy, ...(src.willBonus ? { willBonus: src.willBonus } : {}), ...(src.sets && Object.keys(src.sets).length ? { sets: { ...src.sets } } : {}), gains: { ...(src.dayGains ?? {}) }, bought: (src.bought ?? []).map((b) => ({ name: b.name, price: b.price })) };
 }
 
+function remember(state, fact, day = state.day) {
+  if (!sandboxOn()) rememberDiaryFact(state, fact, day);
+}
+
+function rememberClosingDay(state, source, data, mode) {
+  const task = (id) => ({ id, power: taskAttr(data, id) });
+  const completed = [...new Set(source.done)].map((id) => {
+    const sets = source.sets?.[id];
+    return sets ? { ...task(id), sets } : task(id);
+  });
+  remember(state, {
+    type: "day-closed", mode, completed,
+    active: (source.picked ?? []).map(task),
+  }, source.day);
+}
+
 function setReward(base, share, mult) {
   return Math.max(1, Math.round(base * share * mult));
 }
@@ -573,6 +594,7 @@ function closePending(state, data) {
   if (!state.pending) return false;
   if (isYesterday(state.pending.day) && new Date().getHours() < PENDING_UNTIL) return false;
   settleDayWallet(state, state.pending, true);
+  rememberClosingDay(state, state.pending, data, "midnight");
   state.history.push(dayRecord(state.pending, data, "midnight"));
   state.history = state.history.slice(-400);
   state.pending = null;
@@ -586,6 +608,7 @@ function rollDay(state, data) {
     state.pending = { day: state.day, picked: [...(state.picked ?? [])], done: [...state.done], sets: { ...(state.sets ?? {}) }, dayGains: { ...(state.dayGains ?? {}) }, bought: [...state.bought], willBonus: state.willBonus ?? 0, walletPaid: state.walletPaid ?? 0, setPlan: yesterdayPlan(state, data) };
   } else {
     settleDayWallet(state, state, true);
+    if (!state.closed) rememberClosingDay(state, state, data, "midnight");
     state.history.push(dayRecord(state, data, state.closed ? "player" : "midnight"));
   }
   state.history = state.history.slice(-400);
@@ -618,14 +641,28 @@ function defaultPicks(data, done) {
   return out.slice(0, data.pick?.max ?? 10);
 }
 
-function saveDailiesState(state) {
+function diaryRecord(raw) {
   try {
-    // Вкладка со старым состоянием не записывает его после полного сброса.
-    if (window.localStorage.getItem(PROGRESS_RESET_KEY) !== progressResetAtStart) return;
-    window.localStorage.setItem(DAILIES_KEY, JSON.stringify(state));
+    return JSON.stringify(JSON.parse(raw)?.diary ?? null);
   } catch {
-    // хранилище недоступно — прогресс живёт до перезагрузки страницы
+    return "null";
   }
+}
+
+function saveDailiesState(state) {
+  // Взносы и обычные сохранения ждут одну и ту же блокировку между вкладками.
+  void withDailiesLock(() => {
+    const storage = window.localStorage;
+    if (storage.getItem(PROGRESS_RESET_KEY) !== progressResetAtStart) return;
+    const raw = storage.getItem(DAILIES_KEY);
+    if (diaryRecord(raw) !== JSON.stringify(state.diary ?? null)) {
+      window.location.reload();
+      return;
+    }
+    if (!saveDailiesWithMemory(storage, state, raw)) window.location.reload();
+  }).catch(() => {
+    // Хранилище недоступно — обычный дневной прогресс живёт в открытой вкладке.
+  });
 }
 
 function createDailies(box, ctx) {
@@ -638,6 +675,7 @@ function createDailies(box, ctx) {
   const W = data.will ?? { perTask: 1, lagging: 1, day: { red: 1, yellow: 5, green: 12 }, balance: 0.1 };
   const max = data.flaskMax;
   const state = loadDailiesState(data);
+  document.addEventListener(DIARY_MEMORY_CLEARED, ({ detail }) => forgetPendingDiaryFacts(state, detail));
   state.sets ??= {};
   state.dayGains ??= {};
   state.cardsTaken ??= [];
@@ -700,8 +738,20 @@ function createDailies(box, ctx) {
   cols.append(mine, lib);
   const cardOrder = ["strength", "endurance", "agility", "calm", "morality", "order"];
   const cardGroups = cardOrder.map((id) => data.groups.find((group) => group.id === id)).filter(Boolean);
+  const diary = t.diary && createDiary({
+    texts: t.diary,
+    cost: data.diary?.levelTwoCostXp,
+    readState: () => state,
+    transfer: transferDiaryExperience,
+  });
   const cards = createDailyCards(cardGroups, t.cards, (id) => {
     if (state.closed || state.cardsTaken.includes(id)) return false;
+    remember(state, {
+      type: "card-taken", power: id, tasks: (cardTasks.get(id) ?? []).map((task) => task.id),
+      availableCards: cardOrder.filter((power) => !state.cardsTaken.includes(power) &&
+        cardTasks.get(power)?.length && !cardTasks.get(power).some((task) => state.done.includes(task.id))),
+      availableTasks: state.open.filter((task) => byId[task]),
+    });
     state.cardsTaken.push(id);
     commit();
     return true;
@@ -842,6 +892,7 @@ function createDailies(box, ctx) {
     if (task.check) row.title = `Чем проверить: ${task.check}`;
     check.addEventListener("change", () => {
       if (state.closed) return render();
+      remember(state, { type: "task-marked", task: task.id, power: task.attr, marked: check.checked });
       const sign = check.checked ? 1 : -1;
       earn(task, reward * sign);
       if (check.checked) state.done.push(task.id);
@@ -982,6 +1033,7 @@ function createDailies(box, ctx) {
     plus.addEventListener("click", () => {
       const c = count();
       if (state.closed || c >= setsMax) return;
+      remember(state, { type: "task-marked", task: task.id, power: task.attr, marked: true, sets: c + 1 });
       const gain = gainNow(c);
       state.sets = { ...(state.sets ?? {}), [task.id]: c + 1 };
       state.setGains[task.id] = [...(state.setGains[task.id] ?? []), gain];
@@ -1000,6 +1052,7 @@ function createDailies(box, ctx) {
     undo.addEventListener("click", () => {
       const c = count();
       if (state.closed || c <= 0) return;
+      remember(state, { type: "task-marked", task: task.id, power: task.attr, marked: c > 1, sets: c - 1 });
       const gains = [...(state.setGains[task.id] ?? [])];
       const back = gains.pop() ?? gainNow(c - 1);
       state.setGains[task.id] = gains;
@@ -1062,9 +1115,14 @@ function createDailies(box, ctx) {
 
   function togglePick(id) {
     if (state.closed || state.done.includes(id)) return;
-    if (state.picked.includes(id)) state.picked = state.picked.filter((p) => p !== id);
+    const selected = !state.picked.includes(id);
+    if (!selected) state.picked = state.picked.filter((p) => p !== id);
     else if (state.picked.length < pick.max) state.picked = [...state.picked, id];
     else return toast(fill(L.full, { max: pick.max }));
+    remember(state, {
+      type: "task-selected", task: id, power: byId[id].attr, selected,
+      availableTasks: state.open.filter((task) => byId[task] && !starterTasks.has(task)),
+    });
     buildTasks();
     commit();
   }
@@ -1318,10 +1376,10 @@ function createDailies(box, ctx) {
   const ydayRest = el("button", "dailies-yday-rest", YD.couldnt ?? "");
   ydayRest.type = "button";
   ydayRest.title = YD.couldntHint ?? "";
-  ydayRest.addEventListener("click", restYesterday);
+  ydayRest.addEventListener("click", () => void withDailiesLock(restYesterday));
   const ydaySend = el("button", "dailies-submit dailies-yday-send", YD.send ?? "");
   ydaySend.type = "button";
-  ydaySend.addEventListener("click", submitYesterday);
+  ydaySend.addEventListener("click", () => void withDailiesLock(submitYesterday));
   ydayFoot.append(ydayTotals, ydayRest, ydaySend);
   board.append(ydayFoot);
 
@@ -1442,9 +1500,13 @@ function createDailies(box, ctx) {
     const P = state.pending;
     if (!P) return;
     for (const { id, task, plan, original, count, gain } of yesterdayAdditions(P)) {
+      remember(state, {
+        type: "task-marked", task: id, power: task.attr, marked: true,
+        ...(plan ? { sets: original + count } : {}),
+      }, P.day);
       state.earned = (state.earned ?? 0) + gain;
       P.dayGains = { ...(P.dayGains ?? {}), [id]: (P.dayGains?.[id] ?? 0) + gain };
-      if (data.flasks.includes(task.attr)) addFlask(task.attr, gain, false);
+      if (data.flasks.includes(task.attr)) addFlask(task.attr, gain, false, P.day);
       const first = !P.done.includes(id);
       if (first) P.done.push(id);
       if (plan) {
@@ -1463,6 +1525,7 @@ function createDailies(box, ctx) {
     const balanceBefore = state.wallet;
     settleDayWallet(state, P, true);
     const credited = Math.max(0, state.wallet - balanceBefore);
+    rememberClosingDay(state, P, data, "player");
     state.history.push(dayRecord(P, data, "player"));
     state.history = state.history.slice(-400);
     state.pending = null;
@@ -1490,6 +1553,7 @@ function createDailies(box, ctx) {
     addFlask("will", 1, false);
     P.willBonus = (P.willBonus ?? 0) + 1;
     settleDayWallet(state, P, true);
+    rememberClosingDay(state, P, data, "rest");
     state.history.push(dayRecord(P, data, "rest"));
     state.history = state.history.slice(-400);
     state.pending = null;
@@ -1523,9 +1587,10 @@ function createDailies(box, ctx) {
   walletResult.append(el("span", "", t.cards.walletResult), walletResultAmount);
   let submittingDay = false;
   submit.type = "button";
-  submit.addEventListener("click", () => {
+  submit.addEventListener("click", () => void withDailiesLock(() => {
     if (state.closed) return;
     state.closed = true;
+    rememberClosingDay(state, state, data, "player");
     const balanceBefore = state.wallet;
     settleDayWallet(state, state, true);
     const credited = Math.max(0, state.wallet - balanceBefore);
@@ -1564,7 +1629,7 @@ function createDailies(box, ctx) {
       submittingDay = false;
     }
     document.dispatchEvent(new CustomEvent("hub:day-closed", { detail: { by: "player" } }));
-  });
+  }));
   foot.append(walletResult, stamp, submit);
 
   // админ-режим (?admin=1): временно, пока нет входа и ролей — потом только для роли admin
@@ -1576,6 +1641,7 @@ function createDailies(box, ctx) {
   reopen.addEventListener("click", () => {
     if (!state.closed) return;
     state.closed = false;
+    remember(state, { type: "day-reopened" });
     if (state.willBonus) addFlask("will", -state.willBonus);
     state.willBonus = 0;
     toast(t.adminReopened);
@@ -1605,7 +1671,7 @@ function createDailies(box, ctx) {
     reset.disabled = true;
     try {
       const { resetAllProgress } = await import("./admin.js");
-      resetAllProgress();
+      await withDailiesLock(() => resetAllProgress());
     } catch {
       reset.disabled = false;
       toast(ctx.texts.admin.resetFailed);
@@ -1656,14 +1722,18 @@ function createDailies(box, ctx) {
     return { lvl: flask.level, from: Math.max(0, flask.progress - gain), to: flask.progress, need, up: flask.progress - gain < 0 };
   }
 
-  function addFlask(key, amount, today = true) {
+  function addFlask(key, amount, today = true, day = state.day) {
     const flask = state.flasks[key];
+    const from = flask.level;
     // сколько очков сила набрала за день — для полосок «Рост за день» в письме (27.10)
     if (today) {
       state.dayFlasks ??= {};
       state.dayFlasks[key] = (state.dayFlasks[key] ?? 0) + amount;
     }
     const up = addPoints(curveOf(key), flask, amount);
+    if (key !== "will" && from !== flask.level) {
+      remember(state, { type: "power-level", power: key, from, to: flask.level }, day);
+    }
     for (let i = 0; i < up; i++) {
       // 28.10 (автор): всплывашку «+1 к Мощи» в окне заданий не показываем — закрывала текст; новый уровень приходит в «Сводке дня»
       // письмо Мира о новом уровне (почта, 27.10); один уровень — одно письмо
@@ -1714,6 +1784,8 @@ function createDailies(box, ctx) {
     buildWeak();
     buildYday();
     lastDailies = { done: doneCount, total, closed: state.closed, will: state.flasks.will, max, curve, willCurve, reward, tasks: activeTasks, doneIds: [...state.done], history: state.history, day: state.day, earned: state.earned ?? 0, flasks: state.flasks, start: data.start.flasks, wallet: state.wallet, walletCredit, stored: state.stored ?? 0, dayGains: { ...(state.dayGains ?? {}) }, bought: [...state.bought], steps: { ...(state.steps ?? {}) }, willBonus: state.willBonus ?? 0, openedAt: { ...(state.openedAt ?? {}) }, attrOf: attrMap, allTasks, periodBonuses: state.periodBonuses };
+    lastDailies.diaryTransfers = state.diary?.transfers;
+    diary?.refresh();
     document.dispatchEvent(new CustomEvent("hub:dailies", { detail: lastDailies }));
     board.classList.toggle("closed", state.closed);
     submit.disabled = state.closed;
@@ -1724,6 +1796,24 @@ function createDailies(box, ctx) {
     if (checkOpen()) buildTasks();
     saveDailiesState(state);
     render();
+  }
+
+  async function transferDiaryExperience(request) {
+    const result = await withDailiesLock(() => {
+      const storage = window.localStorage;
+      const raw = storage.getItem(DAILIES_KEY);
+      if (storage.getItem(PROGRESS_RESET_KEY) !== progressResetAtStart ||
+          raw !== JSON.stringify(state) || state.day !== todayKey()) return "changed";
+      const patch = prepareDiaryTransfer(state, data.diary?.levelTwoCostXp, request, state.day);
+      if (typeof patch === "string") return patch;
+
+      // Баланс, прогресс и запись для Казны становятся видимыми только после одной успешной записи.
+      storage.setItem(DAILIES_KEY, JSON.stringify({ ...state, ...patch }));
+      Object.assign(state, patch);
+      return "ok";
+    }, true);
+    if (result === "ok") render();
+    return result;
   }
 
   // сводка недели и месяца (почта, 27.10): одним коротким письмом, когда период закончился
@@ -1851,6 +1941,7 @@ function createDailies(box, ctx) {
   document.addEventListener("hub:modal-closed", () => cards.close(false));
 
   board.append(toastNode, top, ydayBtn, healthShortcut, cols, yellow, flasks, foot, adminBar, cards.overlay);
+  if (diary) board.append(diary.entry);
   box.append(strip, board);
   queueMicrotask(trainerMail);
   render();

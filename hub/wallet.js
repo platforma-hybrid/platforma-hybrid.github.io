@@ -174,6 +174,15 @@ export function initWallet(box, ctx, getDailies) {
     const todayN = d?.day ? dayNum(d.day) : 0;
     const bonusDays = new Map(Object.entries(d?.periodBonuses ?? {}).map(([key, bonuses]) => [dayNum(key), { day: key, bonuses }]));
     const previous = new Map((d?.history ?? []).map((day) => [dayNum(day.day), day]));
+    const diaryRows = new Map();
+    for (const { day, amount } of d?.diaryTransfers ?? []) {
+      const number = dayNum(day);
+      if (!Number.isFinite(number) || !Number.isSafeInteger(amount) || amount <= 0) continue;
+      const rows = diaryRows.get(number) ?? [];
+      rows.push({ amount: -amount, label: T.rows?.diaryTransfer ?? "Передано Ежедневнику" });
+      diaryRows.set(number, rows);
+      if (number !== todayN && !previous.has(number)) previous.set(number, { day });
+    }
     for (const [number, { day }] of bonusDays) {
       if (number !== todayN && !previous.has(number)) previous.set(number, { day });
     }
@@ -193,7 +202,7 @@ export function initWallet(box, ctx, getDailies) {
         for (const r of daily) r.amount > 0 ? (weekIn += r.amount) : (weekOut -= r.amount);
         weekBonus += bonusRows.reduce((sum, r) => sum + r.amount, 0);
       }
-      const rows = [...daily, ...bonusRows];
+      const rows = [...daily, ...bonusRows, ...(diaryRows.get(number) ?? [])];
       if (!rows.length && rec !== today) continue;
       const block = el("div", "wallet-day");
       const total = rows.reduce((s, r) => s + r.amount, 0);
