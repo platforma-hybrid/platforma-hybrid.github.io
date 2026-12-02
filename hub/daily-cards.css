@@ -1257,7 +1257,8 @@
 .diary-dialog::after {
   inset: 0;
   z-index: 2;
-  background: url("/assets/hub/ui/frame/frame_window.png") center / 100% 100% no-repeat;
+  border: 0 solid transparent;
+  border-image: url("/assets/hub/ui/frame/frame_window.png") 156 / 46px repeat;
 }
 .diary-dialog h2, .diary-dialog p { margin: 0; }
 .diary-dialog h2 { font: 700 34px/1 var(--font-title); color: #f3d396; }
@@ -1325,6 +1326,10 @@
   color: #f1d49e;
   font: 700 17px var(--font-text);
   text-align: center;
+}
+@media (max-height: 430px), (max-width: 600px) {
+  .diary-dialog::before { inset: 8px; }
+  .diary-dialog::after { border-image-width: 38px; }
 }
 @media (max-height: 430px) {
   .diary-dialog { padding: 18px 24px 20px; }
