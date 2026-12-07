@@ -12,7 +12,7 @@ const MONTHS = 13; // 12 по 30 дней + короткий 13-й
 export const MONTH_DAYS = 30; // 3 недели по 10 дней
 export const WEEK_DAYS = 10;
 const TZ_MS = 3 * 3_600_000; // время равноденствия — по Москве (Крым)
-const ATTR_COLORS = { strength: "#ff5a3a", endurance: "#2fe0a8", agility: "#e6f59a", order: "#a98bff", morality: "#5ab4ff", calm: "#c9d6ff", will: "#ffb347" };
+const pathPlural = new Intl.PluralRules("ru");
 
 // ---------- календарь коло ----------
 
@@ -70,6 +70,24 @@ export function koloDate(date = new Date()) {
 // Длина месяца коло m в году now (13-й — короткий).
 export function monthLength(m, now = koloDate()) {
   return m === MONTHS ? now.yearLen - (MONTHS - 1) * MONTH_DAYS : MONTH_DAYS;
+}
+
+const monthId = (year, month) => year * MONTHS + month;
+
+export function trackMonthGrowth(months, totals, date = new Date(), fresh = false) {
+  const { year, month } = koloDate(date);
+  const id = monthId(year, month);
+  const latest = Math.max(0, ...Object.keys(months).map(Number));
+  // Перевод часов назад не должен перезаписать закрытый месяц.
+  if (id < latest) return months;
+  const saved = months[id];
+  if (saved?.to?.stat === totals.stat && saved.to.intellect === totals.intellect) return months;
+  const previous = months[latest]?.to;
+  const start = saved ?? {
+    from: previous ?? totals,
+    since: previous || fresh ? null : date.toISOString(),
+  };
+  return { ...months, [id]: { ...start, to: totals } };
 }
 
 function parseDayKey(key) {
@@ -259,9 +277,10 @@ export function createKolo(box, { texts, character, getDailies, actionButton, ic
   box.classList.add("passthrough", "kolo-item");
   const root = el("div", "kolo");
 
-  // подпись над колесом (кликабельна → итоги текущего месяца)
+  // личный путь над колесом (кликабелен → итоги текущего месяца)
   const caption = el("button", "kolo-caption");
   caption.type = "button";
+  caption.title = t.personalPathHint;
   root.append(caption);
 
   // SVG
@@ -369,11 +388,14 @@ export function createKolo(box, { texts, character, getDailies, actionButton, ic
 
   // ---------- отрисовка по данным ----------
 
-  let dayPoints = 0, fullWeeks = 0, fullMonths = 0;
+  let dayPoints = 0, submittedDays = 0, fullWeeks = 0, fullMonths = 0;
   function drawPath() {
     const pts = dayPoints + fullWeeks * PATH_POINTS.week + fullMonths * PATH_POINTS.month;
     todayPath.textContent = fmt(t.pathPoints, { n: pts });
     todayPath.title = fmt(t.pathHint, { g: PATH_POINTS.green, y: PATH_POINTS.yellow, r: PATH_POINTS.red, w: PATH_POINTS.week, m: PATH_POINTS.month });
+    const periods = [[submittedDays, t.pathDays], [fullWeeks, t.pathWeeks], [fullMonths, t.pathMonths]];
+    caption.textContent = [t.personalPath, ...periods.map(([n, words]) => `${n} ${words[pathPlural.select(n)]}`)].join(" · ");
+    caption.dataset.pathCompact = periods.map(([n, words]) => `${n} ${words.short}`).join(" · ");
   }
   let angle = null; // поворот жернова (накопительный)
   let lastDone = null;
@@ -471,8 +493,6 @@ export function createKolo(box, { texts, character, getDailies, actionButton, ic
     const now = koloDate();
     const days = allDays(d);
     total = d.total;
-    caption.textContent = now.short ? fmt(t.captionShort, { m: now.month, d: now.wday }) : fmt(t.caption, { m: now.month, w: now.week, d: now.wday });
-    caption.title = fmt(t.captionHint, { md: now.day, of: now.monthLen, date: now.start.toLocaleDateString("ru-RU", { day: "numeric", month: "long" }), time: equinoxTime(now.year) });
     caption.dataset.action = `kolo-month:${now.month}`;
     drawRim(now, days);
     drawWeeks(now, days);
@@ -502,7 +522,9 @@ export function createKolo(box, { texts, character, getDailies, actionButton, ic
     });
     todayDone.textContent = d.closed ? fmt(t.todayClosed, { n: d.done, of: d.total }) : fmt(t.todayDone, { n: d.done, of: d.total, left: d.total - d.done });
     // очки пути за сезон: дни по оценке (сегодня — после сдачи) + недели/месяцы целиком
-    dayPoints = days.filter((x) => x.kolo.year === now.year).reduce((sum, x) => sum + (PATH_POINTS[gradeDay(x, d.total)] ?? 0), 0);
+    const season = days.filter((x) => x.kolo.year === now.year);
+    submittedDays = new Set(season.filter((x) => x.closedBy === "player").map((x) => x.day)).size;
+    dayPoints = season.reduce((sum, x) => sum + (PATH_POINTS[gradeDay(x, d.total)] ?? 0), 0);
     drawPath();
     todayWill.textContent = fmt(t.todayWill, { next: (d.will?.level ?? 0) + 1, left: levelNeed(d.willCurve ?? d.curve ?? d.max ?? 100, d.will?.level ?? 0) - (d.will?.progress ?? 0) });
     // поворот: сегодняшний сектор — наверху, под стрелкой
@@ -608,12 +630,18 @@ export function createKolo(box, { texts, character, getDailies, actionButton, ic
 
 // ---------- окно «Итоги месяца» ----------
 
-export function monthStats(month, d, { texts, character }) {
+export function monthStats(month, d, { texts, character, cardUi }) {
   const t = texts.kolo;
   const now = koloDate();
   const days = allDays(d).filter((x) => x.kolo.year === now.year && x.kolo.month === month);
   const len = monthLength(month, now);
   const wrap = el("div", "kolo-stats");
+
+  if (month === now.month) {
+    const date = el("p", "ks-date", fmt(now.short ? t.captionShort : t.caption, { m: now.month, w: now.week, d: now.wday }));
+    date.title = fmt(t.captionHint, { md: now.day, of: now.monthLen, date: now.start.toLocaleDateString("ru-RU", { day: "numeric", month: "long" }), time: equinoxTime(now.year) });
+    wrap.append(date);
+  }
 
   const head = el("div", "ks-head");
   const who = el("div", "ks-who");
@@ -653,41 +681,47 @@ export function monthStats(month, d, { texts, character }) {
   const cells = el("div", "ks-cells");
   for (const [label, value] of [[t.tasks, tasks], [t.willPts, `+${tasks * reward}`], [t.streak, `${best} ${t.daysShort}`]]) {
     const c = el("div", "ks-cell");
-    c.append(el("div", "ks-l", label), el("div", "ks-v", String(value)));
+    c.append(el("span", "ks-l", label), el("b", "ks-v", String(value)));
     cells.append(c);
   }
   wrap.append(cells);
 
-  // атрибуты за месяц (жёлтые траты — скрыты: решение автора 04.10)
+  const tracked = d.monthGrowth?.[monthId(now.year, month)];
+  const growth = el("section", "ks-growth");
+  const growthTitle = tracked?.since
+    ? fmt(t.growthSince, { date: new Date(tracked.since).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) })
+    : t.growthTitle;
+  const titles = texts.card;
+  const tiles = el("div", "ks-growth-tiles");
+  for (const [key, label] of [["stat", titles.stat], ["intellect", titles.intellect]]) {
+    const tile = el("div", `ks-growth-tile is-${key}`);
+    const delta = tracked ? tracked.to[key] - tracked.from[key] : null;
+    const value = delta === null ? "—" : delta < 0 ? `−${-delta}` : `+${delta}`;
+    tile.append(el("span", "", label), el("b", "ks-growth-value", value));
+    if (delta === null) tile.title = t.growthUnavailable;
+    tiles.append(tile);
+  }
+  growth.append(el("h3", "", growthTitle), tiles);
+  wrap.append(growth);
+
+  // знак месяца
   const sums = {};
   for (const x of days) for (const [k, v] of Object.entries(x.attrs ?? {})) sums[k] = (sums[k] ?? 0) + v;
   const keys = ["strength", "endurance", "order", "morality", "calm"];
-  const max = Math.max(1, ...keys.map((k) => sums[k] ?? 0));
-  const bars = el("div", "ks-bars");
-  for (const k of keys) {
-    const row = el("div", "ks-bar");
-    const track = el("div", "ks-track");
-    const fill = el("div", "ks-fill");
-    fill.style.width = `${((sums[k] ?? 0) / max) * 100}%`;
-    fill.style.background = ATTR_COLORS[k];
-    track.append(fill);
-    row.append(el("span", "ks-n", texts.dailies.attrs[k]), track, el("span", "ks-c", String(sums[k] ?? 0)));
-    bars.append(row);
-  }
-  wrap.append(bars);
-
-  // знак месяца
   const top = keys.reduce((a, k) => ((sums[k] ?? 0) > (sums[a] ?? 0) ? k : a), keys[0]);
   const sign = el("div", "ks-sign");
   const rune = el("div", "ks-rune");
   rune.append(el("span", "", "◆"));
-  const signText = el("div", "");
+  const signText = el("div", "ks-sign-text");
   if ((sums[top] ?? 0) === 0) signText.append(el("div", "", t.noSign));
   else {
     signText.append(el("div", "", `${t.signs[top]}${closed === len ? ` + ${t.fullMonth}` : ""}`));
     signText.append(el("div", "ks-sub", t.signNote));
   }
-  sign.append(rune, signText);
+  const graph = el("button", "ks-graph", t.fullGraph);
+  graph.type = "button";
+  graph.addEventListener("click", () => cardUi.openMonthActivity());
+  sign.append(rune, signText, graph);
   wrap.append(sign);
   return wrap;
 }

@@ -2,7 +2,7 @@
 // Тексты — hub.texts.json, данные персонажа — mock.character.json (позже — API).
 // Параметры адреса: ?edit=1 — режим правки раскладки, ?anim=0 — без анимаций.
 
-import { createKolo, gradeDay, koloDate, monthStats } from "./kolo.js";
+import { createKolo, gradeDay, koloDate, monthStats, trackMonthGrowth } from "./kolo.js";
 import { initQuests, savedPeriodBonus } from "./quests.js";
 import { initAchievements } from "./achievements.js";
 import { initStats, powersBalance } from "./stats.js";
@@ -11,7 +11,7 @@ import { initPhone } from "./phone.js";
 import { addPoints, convertFlask, fractionalLevel, levelNeed, migrateFlask } from "./levels.js";
 import { dayNum as dayNumOf, stepDown, stepStatus, stepUp } from "./steps.js";
 import { dayNet, initWallet, settleDayWallet } from "./wallet.js";
-import { initCard } from "./card.js";
+import { characterStat, initCard } from "./card.js";
 import { needAnketa, openHealth, startSteps } from "./anketa.js";
 import { fill as fillMail, initMail, periodSummaries, postMail } from "./mail.js";
 import { createDailyCards } from "./daily-cards.js";
@@ -455,7 +455,7 @@ const progressResetAtStart = (() => {
 window.addEventListener("storage", (event) => {
   if (event.key === PROGRESS_RESET_KEY && event.newValue !== progressResetAtStart) window.location.reload();
   if (event.key === DAILIES_KEY && (
-    diaryRecord(event.oldValue) !== diaryRecord(event.newValue) ||
+    diaryRecord(parseDailies(event.oldValue)) !== diaryRecord(parseDailies(event.newValue)) ||
     diaryMemoryGeneration(event.oldValue) !== diaryMemoryGeneration(event.newValue)
   )) window.location.reload();
 });
@@ -641,23 +641,33 @@ function defaultPicks(data, done) {
   return out.slice(0, data.pick?.max ?? 10);
 }
 
-function diaryRecord(raw) {
+function parseDailies(raw) {
   try {
-    return JSON.stringify(JSON.parse(raw)?.diary ?? null);
+    return JSON.parse(raw);
   } catch {
-    return "null";
+    return null;
   }
 }
 
-function saveDailiesState(state) {
+function diaryRecord(saved) {
+  return JSON.stringify(saved?.diary ?? null);
+}
+
+function saveDailiesState(state, skills) {
   // Взносы и обычные сохранения ждут одну и ту же блокировку между вкладками.
   void withDailiesLock(() => {
     const storage = window.localStorage;
     if (storage.getItem(PROGRESS_RESET_KEY) !== progressResetAtStart) return;
     const raw = storage.getItem(DAILIES_KEY);
-    if (diaryRecord(raw) !== JSON.stringify(state.diary ?? null)) {
+    const saved = parseDailies(raw);
+    if (diaryRecord(saved) !== diaryRecord(state)) {
       window.location.reload();
       return;
+    }
+    if (skills?.blocks && !sandboxOn()) {
+      const intellect = intellectOf(skills, masteryNow(), state.flasks).value;
+      const stat = characterStat(state.flasks, intellect);
+      state.monthGrowth = trackMonthGrowth(saved?.monthGrowth ?? {}, { stat, intellect }, new Date(), !saved);
     }
     if (!saveDailiesWithMemory(storage, state, raw)) window.location.reload();
   }).catch(() => {
@@ -675,6 +685,7 @@ function createDailies(box, ctx) {
   const W = data.will ?? { perTask: 1, lagging: 1, day: { red: 1, yellow: 5, green: 12 }, balance: 0.1 };
   const max = data.flaskMax;
   const state = loadDailiesState(data);
+  const saveState = () => saveDailiesState(state, ctx.skills);
   document.addEventListener(DIARY_MEMORY_CLEARED, ({ detail }) => forgetPendingDiaryFacts(state, detail));
   state.sets ??= {};
   state.dayGains ??= {};
@@ -686,7 +697,7 @@ function createDailies(box, ctx) {
     if (!pair || !state.flasks[pair] || !state.flasks[attr]) return false;
     return fractionalLevel(curve, state.flasks[attr]) < fractionalLevel(curve, state.flasks[pair]);
   };
-  saveDailiesState(state);
+  saveState();
   box.classList.add("dailies-item");
 
   const strip = el("button", "wood plank dailies-strip");
@@ -987,7 +998,7 @@ function createDailies(box, ctx) {
   });
 
   // при входе: мир мог открыть новое, пока человека не было
-  if (checkOpen()) saveDailiesState(state);
+  if (checkOpen()) saveState();
 
   function makeSetsRow(task) {
     const S = t.sets ?? {};
@@ -1455,7 +1466,7 @@ function createDailies(box, ctx) {
         dot.addEventListener("click", () => {
           P.markedSets ??= {};
           P.markedSets[id] = i < original + extra ? extra - 1 : extra + 1;
-          saveDailiesState(state);
+          saveState();
           buildYday();
         });
         dots.append(dot);
@@ -1473,7 +1484,7 @@ function createDailies(box, ctx) {
     box2.setAttribute("aria-label", was ? `${name} · ${YD.was}` : name);
     box2.addEventListener("change", () => {
       P.marked = box2.checked ? [...new Set([...(P.marked ?? []), id])] : (P.marked ?? []).filter((x) => x !== id);
-      saveDailiesState(state);
+      saveState();
       buildYday();
     });
     mark.classList.toggle("is-checked", box2.checked);
@@ -1783,7 +1794,9 @@ function createDailies(box, ctx) {
     }
     buildWeak();
     buildYday();
-    lastDailies = { done: doneCount, total, closed: state.closed, will: state.flasks.will, max, curve, willCurve, reward, tasks: activeTasks, doneIds: [...state.done], history: state.history, day: state.day, earned: state.earned ?? 0, flasks: state.flasks, start: data.start.flasks, wallet: state.wallet, walletCredit, stored: state.stored ?? 0, dayGains: { ...(state.dayGains ?? {}) }, bought: [...state.bought], steps: { ...(state.steps ?? {}) }, willBonus: state.willBonus ?? 0, openedAt: { ...(state.openedAt ?? {}) }, attrOf: attrMap, allTasks, periodBonuses: state.periodBonuses };
+    lastDailies = { done: doneCount, total, closed: state.closed, will: state.flasks.will, max, curve, willCurve, reward, tasks: activeTasks, doneIds: [...state.done], history: state.history, day: state.day, earned: state.earned ?? 0, flasks: state.flasks, start: data.start.flasks, wallet: state.wallet, walletCredit, stored: state.stored ?? 0, dayGains: { ...(state.dayGains ?? {}) }, bought: [...state.bought], steps: { ...(state.steps ?? {}) }, willBonus: state.willBonus ?? 0, openedAt: { ...(state.openedAt ?? {}) }, attrOf: attrMap, allTasks, periodBonuses: state.periodBonuses,
+      get monthGrowth() { return state.monthGrowth; },
+    };
     lastDailies.diaryTransfers = state.diary?.transfers;
     diary?.refresh();
     document.dispatchEvent(new CustomEvent("hub:dailies", { detail: lastDailies }));
@@ -1794,7 +1807,7 @@ function createDailies(box, ctx) {
 
   function commit() {
     if (checkOpen()) buildTasks();
-    saveDailiesState(state);
+    saveState();
     render();
   }
 
@@ -2104,7 +2117,7 @@ function createModal(stage, texts) {
     },
     // окно с готовым содержимым (итоги месяца коло)
     showNode(heading, node, extraClass) {
-      returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (backdrop.hidden) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       title.textContent = heading;
       text.hidden = true;
       body.replaceChildren(node);

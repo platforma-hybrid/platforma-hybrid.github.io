@@ -86,6 +86,10 @@ export function pathOf(d, reward = 5) {
 const ICON_DIR = "/assets/hub/ui/stats/";
 const ICONS = { strength: "icon_strength.png", endurance: "icon_endurance.png", agility: "icon_agility.png", order: "icon_order.png", calm: "icon_calm.png", morality: "icon_morality.png" };
 const WEB_POWERS = ["strength", "agility", "endurance", "morality", "order", "calm"]; // пары — напротив друг друга
+export function characterStat(flasks, intellect) {
+  return POWERS.reduce((total, key) => total + (flasks[key]?.level ?? 0), (flasks.will?.level ?? 0) + intellect);
+}
+
 const normKey = (k) => {
   const [y, m, dd] = String(k).split("-").map(Number);
   return `${y}-${m}-${dd}`;
@@ -177,6 +181,16 @@ export function initCard(ctx, getDailies) {
 
   function open() {
     ctx.modal.showNode(T.title ?? "", build(), "modal-wide modal-card modal-profile");
+  }
+
+  function openMonthActivity() {
+    others = false;
+    tab = "act";
+    actSpan = 30;
+    actMode = "powers";
+    actOnly = null;
+    actPick = null;
+    open();
   }
 
   function bar(cls, value, need, attr) {
@@ -286,12 +300,10 @@ export function initCard(ctx, getDailies) {
     blue.append(willRow, intelRow);
     powers.append(blue);
     // строку Тренера убрали (автор, 29.10): перекос — в письмах и в окне «Силы»
-    let stat = will.level + intel.value;
     const powerGrid = el("div", "profile-power-grid");
     for (const key of POWERS) {
       const f = flasks[key] ?? { level: 0, progress: 0 };
       const need = levelNeed(d.curve, f.level);
-      stat += f.level;
       const row = el("div", `card-pow a-${key}`);
       const top = el("div", "card-pow-top");
       top.append(el("span", "card-pow-name", names[key] ?? key), el("span", "card-pow-left", fill(T.left, { n: f.level + 1, left: Math.max(0, need - f.progress) })), el("b", "card-pow-lvl", String(f.level)));
@@ -304,7 +316,7 @@ export function initCard(ctx, getDailies) {
     }
     const statRow = el("div", "card-sum");
     statRow.title = T.statHint ?? "";
-    statRow.append(el("span", "", T.stat ?? ""), el("b", "", String(stat)));
+    statRow.append(el("span", "", T.stat ?? ""), el("b", "", String(characterStat(flasks, intel.value))));
     powers.append(powerGrid, statRow);
     mid.append(powers);
 
@@ -624,5 +636,5 @@ export function initCard(ctx, getDailies) {
     return svg;
   }
 
-  return { open };
+  return { open, openMonthActivity };
 }

@@ -2,8 +2,6 @@
 // Большая картина хаба на телефоне ужимается в треть — текст 5–6 px. Поэтому на телефоне:
 // картина заполняет экран целиком (без полей), а живое — панель поверх неё настоящими пикселями.
 // Панель не хранит своих данных: зеркалит кнопки и надписи хаба и нажимает их же — логика одна.
-import { koloDate } from "./kolo.js";
-
 const PHONE_MQ = "(orientation: landscape) and (max-height: 540px)";
 
 function el(tag, className, text) {
@@ -24,7 +22,7 @@ export function initPhone(ctx, { refit }) {
   document.body.append(hud);
 
   const top = el("div", "ph-top");
-  const date = el("button", "ph-chip ph-date");
+  const path = el("button", "ph-chip ph-date");
   const dailies = el("button", "ph-chip ph-dailies");
   const right = el("div", "ph-right");
   const status = el("button", "ph-chip ph-status");
@@ -37,7 +35,7 @@ export function initPhone(ctx, { refit }) {
   character.append(avatar);
   mail.setAttribute("aria-label", ctx.texts.mail.title);
   right.append(character, status, mail);
-  top.append(date, dailies, right);
+  top.append(path, dailies, right);
   // слева — коло (копия колеса хаба: месяцы нажимаются так же) и «Сегодня»; справа — меню
   const kolo = el("div", "ph-kolo");
   const today = el("div", "ph-today");
@@ -51,15 +49,19 @@ export function initPhone(ctx, { refit }) {
   const balance = el("b");
   wallet.append(walletSign, el("span", "", ctx.texts.wallet.title), balance);
   hud.append(top, left, menu, loc, wallet);
-  for (const b of [date, dailies, status, mail, loc, character, wallet]) b.type = "button";
+  for (const b of [path, dailies, status, mail, loc, character, wallet]) b.type = "button";
 
   // нажать ту же кнопку хаба — сработает её обычное действие
   // (у SVG-секторов коло нет .click(), поэтому — настоящее событие нажатия, всплывающее до сцены)
   const press = (action) => ctx.stage.querySelector(`[data-action="${CSS.escape(action)}"]`)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  date.addEventListener("click", () => press(date.dataset.action ?? ""));
+  let returnFocus = null;
+  path.addEventListener("click", () => {
+    if (!path.dataset.action) return;
+    returnFocus = path;
+    press(path.dataset.action);
+  });
   dailies.addEventListener("click", () => document.dispatchEvent(new CustomEvent("hub:dailies-toggle")));
   status.addEventListener("click", () => press("modal:status"));
-  let returnFocus = null;
   character.addEventListener("click", () => {
     returnFocus = character;
     press("modal:character");
@@ -132,13 +134,10 @@ export function initPhone(ctx, { refit }) {
     syncSheet(!hud.hidden);
     if (hud.hidden) return;
     const caption = ctx.stage.querySelector(".kolo-caption");
-    const { month, week, wday, short } = koloDate();
-    const { monthLabel, weekDay, shortDay, tasks } = ctx.texts.phone;
-    const dayLabel = (short ? shortDay : weekDay).replace("{w}", week).replace("{d}", wday);
-    date.replaceChildren(el("span", "", monthLabel.replace("{m}", month)), el("small", "", dayLabel));
-    date.setAttribute("aria-label", caption?.textContent.trim() ?? "");
-    if (caption?.dataset.action) date.dataset.action = caption.dataset.action;
-    dailies.replaceChildren(el("b", "", tasks), el("span", "", text(".dailies-meta")));
+    path.replaceChildren(el("span", "", ctx.texts.kolo.personalPath), el("small", "", caption?.dataset.pathCompact ?? ""));
+    path.setAttribute("aria-label", caption?.textContent.trim() ?? "");
+    if (caption?.dataset.action) path.dataset.action = caption.dataset.action;
+    dailies.replaceChildren(el("b", "", ctx.texts.phone.tasks), el("span", "", text(".dailies-meta")));
     status.textContent = text('[data-action="modal:status"]').replace(/^Статус:\s*/, "");
     loc.textContent = text('[data-action="modal:location"]');
     balance.textContent = text(".wallet-num:not(.store)");
